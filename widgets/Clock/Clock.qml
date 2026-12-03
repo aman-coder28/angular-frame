@@ -201,7 +201,7 @@ PanelWindow {
       color: primaryColor
       font.pixelSize: winSize * 0.075
       font.weight: Font.Bold
-      font.family: "sans-serif"
+      font.family: "Adwaita Sans"
     }
   }
 
@@ -224,7 +224,7 @@ PanelWindow {
 
       var textRadius = winSize * 0.22;
       var fontSize = winSize * 0.055;
-      ctx.font = "bold " + Math.round(fontSize) + "px sans-serif";
+      ctx.font = "bold " + Math.round(fontSize) + "px Adwaita Sans";
       ctx.fillStyle = primaryColor;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -281,7 +281,7 @@ PanelWindow {
       color: Qt.rgba(primaryColor.r, primaryColor.g, primaryColor.b, 0.35)
       font.pixelSize: winSize * 0.32
       font.weight: Font.Black
-      font.family: "sans-serif"
+      font.family: "Adwaita Sans"
     }
 
     // Minutes
@@ -298,7 +298,7 @@ PanelWindow {
       color: Qt.rgba(primaryColor.r, primaryColor.g, primaryColor.b, 0.35)
       font.pixelSize: winSize * 0.32
       font.weight: Font.Black
-      font.family: "sans-serif"
+      font.family: "Adwaita Sans"
     }
   }
 
@@ -322,7 +322,7 @@ PanelWindow {
       color: primaryColor
       font.pixelSize: parent.height * 0.7
       font.weight: Font.Bold
-      font.family: "sans-serif"
+      font.family: "Adwaita Sans"
     }
   }
 
