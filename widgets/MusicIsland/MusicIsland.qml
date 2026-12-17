@@ -7,7 +7,12 @@ import "../.."
 PanelWindow {
   id: root
 
-  implicitWidth: 120
+  // Only as big as the expanded pill (+ margin/shadow) instead of a fullscreen
+  // transparent surface. A fullscreen layer surface gets redrawn every animation
+  // frame and its input mask is re-committed on every width change.
+  // Revert to all four anchors if something else needs the full screen.
+  implicitWidth: 420
+  implicitHeight: 180
   WlrLayershell.exclusionMode: ExclusionMode.Ignore
   color: "transparent"
 
@@ -15,11 +20,9 @@ PanelWindow {
     item: musicRect
   }
 
+  // top-only anchor => surface is centered horizontally by the compositor
   anchors {
     top: true
-    left: true
-    right: true
-    bottom: true
   }
 
   Rectangle {
@@ -29,7 +32,9 @@ PanelWindow {
     height: musicRect.height + 2
     radius: musicRect.radius
     color: Colors.surface_bright
-    opacity: musicRect.state === "shown" ? 0.4 : 0
+    // follows the pill's own fade, no separate state check / snapping
+    opacity: musicRect.opacity * 0.4
+    visible: musicRect.visible
     anchors.centerIn: musicRect
     z: -1
   }
@@ -37,23 +42,29 @@ PanelWindow {
   Rectangle {
     id: musicRect
 
-    property bool expanded: hover.hovered
+    readonly property bool shown: Music.activePlayer !== null && Music.activePlayer.isPlaying
+    readonly property bool expanded: hover.hovered
+    readonly property real expandedWidth: 380
+    readonly property real collapsedWidth: musicRow.implicitWidth + 24
 
     clip: true
     z: 1
     color: Colors.on_secondary
-    radius: expanded ? Math.min(height / 2, 16) : Math.min(height / 2, 8)
-    opacity: Music.activePlayer !== null && Music.activePlayer.isPlaying ? 1 : 0
-    implicitWidth: expanded ? 400 : musicRow.implicitWidth + 24
-    implicitHeight: expanded ? musicRow.implicitHeight + 140 : 31
-    width: expanded ? 400 : musicRow.implicitWidth + 24
+
+    // Single source of truth (no State/Transition/PropertyChanges fighting the bindings)
+    width: !shown ? 0 : (expanded ? expandedWidth : collapsedWidth)
     height: expanded ? musicRow.implicitHeight + 140 : 31
-    state: Music.activePlayer !== null && Music.activePlayer.isPlaying ? "shown" : "hidden"
+    opacity: shown ? 1 : 0
+    visible: opacity > 0
+
+    // Rectangle clamps radius to min(w, h) / 2 itself, so no dependency on the
+    // animating height (which would restart this Behavior every frame).
+    radius: expanded ? 16 : 8
 
     Behavior on opacity {
       NumberAnimation {
-        duration: 200
-        easing.type: Easing.InOutElastic
+        duration: 250
+        easing.type: Easing.OutCubic
       }
     }
     Behavior on width {
@@ -70,62 +81,18 @@ PanelWindow {
         easing.bezierCurve: [0.34, 0.8, 0.34, 1, 1, 1]
       }
     }
-    states: [
-      State {
-        name: "shown"
-
-        PropertyChanges {
-          target: musicRect
-          width: musicRect.expanded ? 380 : musicRow.width + 24
-          opacity: 1
-          visible: true
-        }
-      },
-      State {
-        name: "hidden"
-
-        PropertyChanges {
-          target: musicRect
-          width: 0
-          opacity: 0
-          visible: false
-        }
+    Behavior on radius {
+      NumberAnimation {
+        duration: 300
+        easing.type: Easing.OutCubic
       }
-    ]
-    transitions: [
-      Transition {
-        from: "shown"
-        to: "hidden"
-
-        SequentialAnimation {
-          NumberAnimation {
-            properties: "width,opacity"
-            duration: 250
-            easing.type: Easing.InCubic
-          }
-
-          PropertyAction {
-            property: "visible"
-          }
-        }
-      },
-      Transition {
-        from: "hidden"
-        to: "shown"
-
-        SequentialAnimation {
-          PropertyAction {
-            property: "visible"
-          }
-
-          NumberAnimation {
-            properties: "width,opacity"
-            duration: 250
-            easing.type: Easing.OutCubic
-          }
-        }
+    }
+    Behavior on anchors.topMargin {
+      NumberAnimation {
+        duration: 300
+        easing.type: Easing.OutCubic
       }
-    ]
+    }
 
     HoverHandler {
       id: hover
@@ -141,23 +108,34 @@ PanelWindow {
       id: musicRow
 
       spacing: 8
+      // fade the whole collapsed content once; children don't need their own opacity
       opacity: musicRect.expanded ? 0 : 1
+      visible: opacity > 0
 
+      Behavior on opacity {
+        NumberAnimation {
+          duration: 150
+          easing.type: Easing.OutCubic
+        }
+      }
+
+      // Anchored to the left edge (not centerIn). centerIn re-centers every frame
+      // while the pill is still animating to the new width, which clips wider text.
       anchors {
-        centerIn: parent
+        left: parent.left
+        leftMargin: 12
+        verticalCenter: parent.verticalCenter
       }
 
       ClippingRectangle {
         width: 19
         height: 19
         radius: 180
-        opacity: musicRect.expanded ? 0 : 1
 
         Image {
           id: musicImage
 
           asynchronous: true
-          // cache: true
           source: Music.albumArt ?? ""
           sourceSize: Qt.size(19, 19)
           fillMode: Image.PreserveAspectCrop
@@ -168,18 +146,31 @@ PanelWindow {
         }
       }
 
-      Row {
+      // Plain Item instead of Row: the Row positioner also writes x on its children,
+      // which fights the manual slide offsets. All three slots stay alive and cross-fade.
+      Item {
         id: controls
 
-        property int cycleState: 0
-        property real slideOffset: 40
+        // shared by every slot so slide + fade + pill resize all finish together
+        readonly property int dur: 300
+        readonly property real slideOffset: 24
 
-        function getItemX(itemIndex) {
-          if (itemIndex === cycleState)
-            return 0; // Active item is centered
-          if (itemIndex === (cycleState + 1) % 3)
-            return slideOffset; // Next item comes from right
-          return -slideOffset; // Previous item goes to the left
+        // 0 = artist, 1 = title, 2 = bars
+        property int cycleState: 0
+        readonly property Item current: [artistText, titleText, barsItem][cycleState]
+
+        // Jumps immediately; musicRect's width Behavior does the smoothing.
+        // (width == implicitWidth for Text; works for MusicBars either way)
+        implicitWidth: current.width
+        implicitHeight: 19
+
+        // where slot `i` rests relative to the active one:
+        // active => 0, next => waiting on the right, previous => parked on the left
+        function slotX(i) {
+          const r = (i - cycleState + 3) % 3;
+          if (r === 0)
+            return 0;
+          return r === 1 ? slideOffset : -slideOffset;
         }
 
         Timer {
@@ -202,81 +193,104 @@ PanelWindow {
           }
         }
 
-        Connections {
-          function onTrackTitleChanged() {
+        // MPRIS tends to emit title/artist/art changes in a burst; coalesce them
+        Timer {
+          id: trackChangeDebounce
+
+          interval: 120
+
+          onTriggered: {
             controls.cycleState = 0;
             cycleTimer.interval = 5000;
             cycleTimer.restart();
+          }
+        }
+
+        Connections {
+          function onTrackTitleChanged() {
+            trackChangeDebounce.restart();
           }
 
           target: Music
         }
 
-        MusicBars {
-          visible: controls.cycleState === 2 ? 1 : 0
-          opacity: musicRect.expanded ? 0 : 1
-          maxHeight: 15
-          barWidth: 3
-          barSpacing: 4
-          x: controls.getItemX(2)
-
-          Behavior on visible {
-            NumberAnimation {
-              duration: 400
-              easing.type: Easing.OutCubic
-            }
-          }
-          Behavior on x {
-            NumberAnimation {
-              duration: 500
-              easing.type: Easing.OutCubic
-            }
-          }
-        }
-
         Text {
+          id: artistText
+
           text: Music.trackArtist
           font.pixelSize: 13
           font.weight: 500
           font.family: "Inter"
-          opacity: musicRect.expanded ? 0 : 1
-          visible: controls.cycleState === 0 ? 1 : 0
-          x: controls.getItemX(0)
           color: Colors.on_surface
+          anchors.verticalCenter: parent.verticalCenter
 
-          Behavior on visible {
+          x: controls.slotX(0)
+          opacity: controls.cycleState === 0 ? 1 : 0
+          visible: opacity > 0
+
+          Behavior on x {
             NumberAnimation {
-              duration: 400
+              duration: controls.dur
               easing.type: Easing.OutCubic
             }
           }
-          Behavior on x {
+          Behavior on opacity {
             NumberAnimation {
-              duration: 500
+              duration: controls.dur
               easing.type: Easing.OutCubic
             }
           }
         }
 
         Text {
+          id: titleText
+
           text: Music.shortenStrings(Music.trackTitle || "Unknown Title")
           font.pixelSize: 13
           font.weight: 500
           font.family: "Inter"
-          opacity: musicRect.expanded ? 0 : 1
-          visible: controls.cycleState === 1 ? 1 : 0
-          x: controls.getItemX(1)
           color: Colors.on_surface
+          anchors.verticalCenter: parent.verticalCenter
 
-          Behavior on visible {
+          x: controls.slotX(1)
+          opacity: controls.cycleState === 1 ? 1 : 0
+          visible: opacity > 0
+
+          Behavior on x {
             NumberAnimation {
-              duration: 400
+              duration: controls.dur
               easing.type: Easing.OutCubic
             }
           }
+          Behavior on opacity {
+            NumberAnimation {
+              duration: controls.dur
+              easing.type: Easing.OutCubic
+            }
+          }
+        }
+
+        MusicBars {
+          id: barsItem
+
+          maxHeight: 15
+          barWidth: 3
+          barSpacing: 4
+          anchors.verticalCenter: parent.verticalCenter
+
+          x: controls.slotX(2)
+          opacity: controls.cycleState === 2 ? 1 : 0
+          visible: opacity > 0 // also stops the bar animation while hidden
+
           Behavior on x {
             NumberAnimation {
-              duration: 500
+              duration: controls.dur
+              easing.type: Easing.OutCubic
+            }
+          }
+          Behavior on opacity {
+            NumberAnimation {
+              duration: controls.dur
               easing.type: Easing.OutCubic
             }
           }
